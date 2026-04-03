@@ -1,8 +1,9 @@
 import json
 from pathlib import Path
 
-root = Path("/Users/wangzeyu.67/A-/edge_inference/Qwen3-2B")
-out = Path("/Users/wangzeyu.67/A-/edge_inference/artifacts/tmp_qwen3_text_weights")
+SCRIPT_DIR = Path(__file__).resolve().parent
+root = SCRIPT_DIR.parent / "Qwen3-2B"
+out = SCRIPT_DIR / "tmp_qwen3_text_weights"
 out.mkdir(parents=True, exist_ok=True)
 
 index_path = root / "model.safetensors.index.json"

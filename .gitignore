@@ -1,5 +1,8 @@
 # === Model weights & large binaries ===
 edge_inference/artifacts/llm/*/params_shard_*.bin
+edge_inference/artifacts/llm/*/*.dylib
+edge_inference/artifacts/llm/*/*.tar
+edge_inference/artifacts/llm/mlc-q4f16_0_f16test/
 edge_inference/artifacts/vision/*.onnx
 edge_inference/artifacts/tmp_qwen3_text_weights/
 edge_inference/artifacts/tmp_qwen3_text/
@@ -9,6 +12,12 @@ edge_inference/Qwen3-2B/
 edge_inference/build/
 edge_inference/compile_log*.txt
 edge_inference/deploy_log*.txt
+edge_inference/compile_vulkan_log*.txt
+compile_log*.txt
+pipeline_test.log
+
+# === Temp / scratch ===
+.tmp/
 
 # === Python ===
 __pycache__/

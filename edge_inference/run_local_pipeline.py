@@ -2,6 +2,7 @@
 """Run local Qwen3-VL pipeline end-to-end with idempotent steps.
 
 This script fixes the local workflow into one reproducible entry point:
+0) Download Qwen3-VL-2B from HuggingFace (if missing)
 1) Export vision/projector ONNX (if missing)
 2) Vision -> projector ONNX smoke test
 3) Repack text-only weights (if missing)
@@ -22,6 +23,25 @@ from typing import Sequence
 
 import numpy as np
 import onnxruntime as ort
+
+HF_MODEL_ID = "Qwen/Qwen3-VL-2B"
+
+
+def maybe_download_model(model_dir: Path, python_bin: str) -> None:
+    """Download Qwen3-VL-2B from HuggingFace if not present."""
+    if model_dir.exists() and any(model_dir.glob("*.safetensors")):
+        print(f"[SKIP] Model already exists: {model_dir}")
+        return
+    print(f"[INFO] Downloading {HF_MODEL_ID} to {model_dir} ...")
+    model_dir.mkdir(parents=True, exist_ok=True)
+    run(
+        [
+            python_bin,
+            "-c",
+            f"from huggingface_hub import snapshot_download; "
+            f"snapshot_download('{HF_MODEL_ID}', local_dir='{model_dir}')",
+        ]
+    )
 
 
 def run(
@@ -369,6 +389,8 @@ def main() -> None:
         )
         resolved_device = "cpu"
     out_lib = llm_dir / f"libqwen3_{args.quantization}_{resolved_device}_fast.dylib"
+
+    maybe_download_model(model_dir, args.python_bin)
 
     if not model_dir.exists():
         raise FileNotFoundError(f"Model dir not found: {model_dir}")

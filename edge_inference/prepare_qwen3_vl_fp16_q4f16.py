@@ -4,7 +4,7 @@
 2) Quantize LLM to q4f16 via mlc_llm
 
 Example:
-  /Users/wangzeyu.67/A-/.venv/bin/python edge_inference/prepare_qwen3_vl_fp16_q4f16.py \
+  python edge_inference/prepare_qwen3_vl_fp16_q4f16.py \
     --model-dir edge_inference/Qwen3-2B \
     --vision-onnx /path/to/vision_tower.onnx \
     --projector-onnx /path/to/projector_resampler.onnx \
