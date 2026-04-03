@@ -1,0 +1,7 @@
+akshare
+baostock
+pandas
+sqlalchemy
+pymysql
+tqdm
+python-dotenv

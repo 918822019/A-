@@ -1,0 +1,348 @@
+diff --git a/cpp/json_ffi/conv_template.cc b/cpp/json_ffi/conv_template.cc
+index 72366ad5..3ccb7bf7 100644
+--- a/cpp/json_ffi/conv_template.cc
++++ b/cpp/json_ffi/conv_template.cc
+@@ -1,7 +1,9 @@
+ #include "conv_template.h"
+ 
+ #include <tvm/ffi/function.h>
++#include <tvm/support/io.h>
+ 
++#include "../../3rdparty/tvm/src/support/base64.h"
+ #include "../support/json_parser.h"
+ #include "image_utils.h"
+ 
+@@ -338,6 +340,75 @@ Result<std::vector<Data>> CreatePrompt(const Conversation& conv,
+               pending_text = "";
+             }
+             message_list.push_back(ImageData(image_tensor, embed_size));
++          } else if (it_type->second == "precomputed_embedding") {
++            // Handle pre-computed vision embeddings from external ONNX pipeline
++            auto it_data = item.find("data");
++            if (it_data == item.end()) {
++              return TResult::Error("precomputed_embedding content must have a \"data\" field");
++            }
++            auto it_embed_size = item.find("embed_size");
++            auto it_hidden_size = item.find("hidden_size");
++            if (it_embed_size == item.end() || it_hidden_size == item.end()) {
++              return TResult::Error(
++                  "precomputed_embedding content must have \"embed_size\" and \"hidden_size\" "
++                  "fields");
++            }
++            int p_embed_size = std::stoi(it_embed_size->second);
++            int p_hidden_size = std::stoi(it_hidden_size->second);
++            // Decode base64 raw float16 bytes
++            const std::string& base64_data = it_data->second;
++            size_t b64_len = base64_data.size();
++            size_t padding = 0;
++            if (b64_len > 0 && base64_data[b64_len - 1] == '=') padding++;
++            if (b64_len > 1 && base64_data[b64_len - 2] == '=') padding++;
++            size_t decoded_size = 3 * b64_len / 4 - padding;
++            size_t expected_size =
++                static_cast<size_t>(p_embed_size) * p_hidden_size * 2;  // float16 = 2 bytes
++            if (decoded_size != expected_size) {
++              return TResult::Error("precomputed_embedding data size mismatch: decoded " +
++                                    std::to_string(decoded_size) + " bytes, expected " +
++                                    std::to_string(expected_size) +
++                                    " bytes (embed_size=" + std::to_string(p_embed_size) +
++                                    ", hidden_size=" + std::to_string(p_hidden_size) + ")");
++            }
++            std::vector<unsigned char> decoded(decoded_size);
++            {
++              // Re-use the MemoryBufferStream pattern from image_utils
++              class MemBufStream : public tvm::support::Stream {
++               public:
++                using Stream::Read;
++                using Stream::Write;
++                MemBufStream(const char* d, size_t s) : d_(d), s_(s), p_(0) {}
++                size_t Read(void* ptr, size_t size) override {
++                  size_t rem = s_ - p_;
++                  if (size > rem) size = rem;
++                  if (size > 0) {
++                    std::memcpy(ptr, d_ + p_, size);
++                    p_ += size;
++                  }
++                  return size;
++                }
++                size_t Write(const void*, size_t) override { return 0; }
++
++               private:
++                const char* d_;
++                size_t s_;
++                size_t p_;
++              };
++              MemBufStream mem_stream(base64_data.c_str(), base64_data.size());
++              tvm::support::Base64InStream b64_stream(&mem_stream);
++              b64_stream.InitPosition();
++              b64_stream.Read(decoded.data(), decoded_size);
++            }
++            auto embedding_tensor =
++                Tensor::Empty({p_embed_size, p_hidden_size}, {kDLFloat, 16, 1}, {kDLCPU, 0});
++            embedding_tensor.CopyFromBytes(decoded.data(), decoded_size);
++            // Lazily commit pending text
++            if (pending_text.length() != 0) {
++              message_list.push_back(TextData(pending_text));
++              pending_text = "";
++            }
++            message_list.push_back(PrecomputedEmbeddingData(embedding_tensor, p_embed_size));
+           } else {
+             return TResult::Error("Unsupported content type: " + it_type->second);
+           }
+diff --git a/cpp/json_ffi/openai_api_protocol.cc b/cpp/json_ffi/openai_api_protocol.cc
+index e6b442fb..2fd7fd47 100644
+--- a/cpp/json_ffi/openai_api_protocol.cc
++++ b/cpp/json_ffi/openai_api_protocol.cc
+@@ -198,7 +198,13 @@ Result<ChatCompletionMessage> ChatCompletionMessage::FromJSON(
+       tvm::ffi::json::Object item_obj = item.cast<tvm::ffi::json::Object>();
+       std::unordered_map<std::string, std::string> item_map;
+       for (const auto& [key, value] : item_obj) {
+-        item_map[key.cast<tvm::ffi::String>()] = tvm::ffi::json::Stringify(value);
++        // For string values, extract the raw string instead of JSON-stringify
++        // (which wraps in quotes). Non-string values still get stringified.
++        if (value.try_cast<std::string>().has_value()) {
++          item_map[key.cast<tvm::ffi::String>()] = value.cast<std::string>();
++        } else {
++          item_map[key.cast<tvm::ffi::String>()] = tvm::ffi::json::Stringify(value);
++        }
+       }
+       parts.push_back(std::move(item_map));
+     }
+diff --git a/cpp/serve/data.cc b/cpp/serve/data.cc
+index 39d03f0c..722cf2fc 100644
+--- a/cpp/serve/data.cc
++++ b/cpp/serve/data.cc
+@@ -18,6 +18,7 @@ TVM_FFI_STATIC_INIT_BLOCK() {
+   TextDataNode::RegisterReflection();
+   TokenDataNode::RegisterReflection();
+   ImageDataNode::RegisterReflection();
++  PrecomputedEmbeddingDataNode::RegisterReflection();
+   RequestStreamOutputObj::RegisterReflection();
+ }
+ 
+@@ -145,6 +146,33 @@ TVM_FFI_STATIC_INIT_BLOCK() {
+       .def("mlc.serve.ImageDataGetImage", [](ImageData data) { return data->image; });
+ }
+ 
++/****************** PrecomputedEmbeddingData ******************/
++
++PrecomputedEmbeddingData::PrecomputedEmbeddingData(Tensor embedding, int embed_size) {
++  ObjectPtr<PrecomputedEmbeddingDataNode> n = tvm::ffi::make_object<PrecomputedEmbeddingDataNode>();
++  n->embedding = std::move(embedding);
++  n->embed_size = embed_size;
++  data_ = std::move(n);
++}
++
++int PrecomputedEmbeddingDataNode::GetLength() const { return embed_size; }
++
++ObjectRef PrecomputedEmbeddingDataNode::GetEmbedding(Model model, ObjectRef* dst,
++                                                     int offset) const {
++  return model->EmbeddingPassthrough(embedding, dst, offset);
++}
++
++TVM_FFI_STATIC_INIT_BLOCK() {
++  namespace refl = tvm::ffi::reflection;
++  refl::GlobalDef()
++      .def("mlc.serve.PrecomputedEmbeddingData",
++           [](Tensor embedding, int embed_size) {
++             return PrecomputedEmbeddingData(std::move(embedding), embed_size);
++           })
++      .def("mlc.serve.PrecomputedEmbeddingDataGetEmbedding",
++           [](PrecomputedEmbeddingData data) { return data->embedding; });
++}
++
+ /****************** SampleResult ******************/
+ 
+ /*! \brief Convert a single token with probability to JSON string. */
+diff --git a/cpp/serve/data.h b/cpp/serve/data.h
+index 9394e914..e8319677 100644
+--- a/cpp/serve/data.h
++++ b/cpp/serve/data.h
+@@ -58,7 +58,7 @@ class DataNode : public Object {
+ 
+   static constexpr const bool _type_has_method_sequal_reduce = false;
+   static constexpr const bool _type_has_method_shash_reduce = false;
+-  static constexpr const uint32_t _type_child_slots = 3;
++  static constexpr const uint32_t _type_child_slots = 4;
+   TVM_FFI_DECLARE_OBJECT_INFO("mlc.serve.Data", DataNode, Object);
+ };
+ 
+@@ -152,6 +152,37 @@ class ImageData : public Data {
+   TVM_FFI_DEFINE_OBJECT_REF_METHODS_NULLABLE(ImageData, Data, ImageDataNode);
+ };
+ 
++/****************** PrecomputedEmbeddingDataNode ******************/
++
++/*! \brief Pre-computed embedding data that bypasses model->ImageEmbed().
++ *  Used for hybrid VLM architectures where vision processing is done externally
++ *  (e.g., via ONNX Runtime) and only the resulting embeddings are injected. */
++class PrecomputedEmbeddingDataNode : public DataNode {
++ public:
++  /*! \brief The pre-computed embedding tensor, shape [embed_size, hidden_size]. */
++  Tensor embedding;
++  int embed_size;
++
++  int GetLength() const final;
++  ObjectRef GetEmbedding(Model model, ObjectRef* dst = nullptr, int offset = 0) const final;
++
++  static void RegisterReflection() {
++    namespace refl = tvm::ffi::reflection;
++    refl::ObjectDef<PrecomputedEmbeddingDataNode>();
++  }
++
++  TVM_FFI_DECLARE_OBJECT_INFO_FINAL("mlc.serve.PrecomputedEmbeddingData",
++                                    PrecomputedEmbeddingDataNode, DataNode);
++};
++
++class PrecomputedEmbeddingData : public Data {
++ public:
++  explicit PrecomputedEmbeddingData(Tensor embedding, int embed_size);
++
++  TVM_FFI_DEFINE_OBJECT_REF_METHODS_NULLABLE(PrecomputedEmbeddingData, Data,
++                                             PrecomputedEmbeddingDataNode);
++};
++
+ /****************** SampleResult ******************/
+ 
+ // The pair of a token id and its probability in sampling.
+diff --git a/cpp/serve/function_table.cc b/cpp/serve/function_table.cc
+index 8314a2c5..d12f73bd 100644
+--- a/cpp/serve/function_table.cc
++++ b/cpp/serve/function_table.cc
+@@ -14,6 +14,7 @@
+ 
+ #include <cstdlib>
+ #include <filesystem>
++#include <fstream>
+ #include <string>
+ #include <vector>
+ 
+@@ -115,16 +116,61 @@ void FunctionTable::Init(String reload_lib_path, Device device, tvm::ffi::json::
+     } else {
+       executable = tvm::ffi::Module::LoadFromFile(reload_lib_path);
+       fload_exec = executable.value()->GetFunction("vm_load_executable");
+-      /* precompile opencl kernel programs */
+-      if (device.device_type == kDLOpenCL) {
+-        auto f_get = executable.value()->GetFunction("opencl.GetPreCompiledPrograms", true);
+-        TVM_FFI_ICHECK(f_get.defined()) << "Cannot find opencl.GetPreCompiledPrograms";
++      TVM_FFI_ICHECK(fload_exec.defined()) << "TVM runtime cannot find vm_load_executable";
++    }
++    /* OpenCL kernel binary cache: persist compiled kernels to disk */
++    if (device.device_type == kDLOpenCL) {
++      std::string cache_dir;
++      const char* env_cache = std::getenv("MLC_OPENCL_CACHE_DIR");
++      if (env_cache != nullptr && std::string(env_cache).length() > 0) {
++        cache_dir = std::string(env_cache);
++      }
++      auto f_set = executable.value()->GetFunction("opencl.SetPreCompiledPrograms", true);
++      auto f_get = executable.value()->GetFunction("opencl.GetPreCompiledPrograms", true);
++      bool cache_loaded = false;
++      std::string cache_path;
++      if (!cache_dir.empty() && f_set.defined()) {
++        /* Derive cache filename from lib path */
++        std::string lib_name;
++        if (StartsWith(reload_lib_path, "system://")) {
++          lib_name = std::string(reload_lib_path).substr(9);
++        } else {
++          lib_name = std::filesystem::path(std::string(reload_lib_path)).stem().string();
++        }
++        std::replace(lib_name.begin(), lib_name.end(), '-', '_');
++        cache_path = cache_dir + "/" + lib_name + ".opencl_cache";
++        /* Try loading from cache file */
++        std::ifstream fin(cache_path, std::ios::binary);
++        if (fin.good()) {
++          std::string bytes((std::istreambuf_iterator<char>(fin)),
++                            std::istreambuf_iterator<char>());
++          fin.close();
++          if (!bytes.empty()) {
++            LOG(INFO) << "Loading OpenCL kernel cache from: " << cache_path << " (" << bytes.size()
++                      << " bytes)";
++            f_set.value()(tvm::ffi::String(bytes));
++            cache_loaded = true;
++          }
++        }
++      }
++      if (!cache_loaded && f_get.defined()) {
++        /* Compile all kernels upfront and optionally save cache */
++        LOG(INFO) << "Compiling OpenCL kernels (first run, this may take a while)...";
+         tvm::ffi::String bytes = f_get.value()().cast<String>();
+-        auto f_set = executable.value()->GetFunction("opencl.SetPreCompiledPrograms", true);
+-        TVM_FFI_ICHECK(f_set.defined()) << "Cannot find opencl.SetPreCompiledPrograms";
+-        f_set.value()(tvm::ffi::String(bytes));
++        if (f_set.defined()) {
++          f_set.value()(tvm::ffi::String(bytes));
++        }
++        if (!cache_path.empty() && bytes.size() > 0) {
++          std::filesystem::create_directories(cache_dir);
++          std::ofstream fout(cache_path, std::ios::binary);
++          if (fout.good()) {
++            fout.write(bytes.data(), bytes.size());
++            fout.close();
++            LOG(INFO) << "OpenCL kernel cache saved to: " << cache_path << " (" << bytes.size()
++                      << " bytes)";
++          }
++        }
+       }
+-      TVM_FFI_ICHECK(fload_exec.defined()) << "TVM runtime cannot find vm_load_executable";
+     }
+     this->use_disco = false;
+     this->local_vm = fload_exec.value()().cast<Module>();
+diff --git a/cpp/serve/model.cc b/cpp/serve/model.cc
+index 8be87b91..4612dbc5 100644
+--- a/cpp/serve/model.cc
++++ b/cpp/serve/model.cc
+@@ -151,6 +151,19 @@ class ModelImpl : public ModelObj {
+     }
+   }
+ 
++  ObjectRef EmbeddingPassthrough(const Tensor& embedding, ObjectRef* dst, int offset) final {
++    NVTXScopedRange nvtx_scope("EmbeddingPassthrough");
++    auto embedding_dref_or_nd = ft_.CopyToWorker0(embedding, "embedding", embedding.Shape());
++    if (dst != nullptr) {
++      TVM_FFI_ICHECK(dst->defined());
++      ft_.nd_copy_embedding_to_offset_func_(embedding_dref_or_nd, *dst, offset);
++      return *dst;
++    } else {
++      TVM_FFI_ICHECK_EQ(offset, 0);
++      return embedding_dref_or_nd;
++    }
++  }
++
+   bool CanGetLogits() final {
+     return ft_.get_logits_func_.defined() && ft_.batch_get_logits_func_.defined();
+   }
+diff --git a/cpp/serve/model.h b/cpp/serve/model.h
+index 1f9864cd..48168ff1 100644
+--- a/cpp/serve/model.h
++++ b/cpp/serve/model.h
+@@ -115,6 +115,18 @@ class ModelObj : public Object {
+    */
+   virtual ObjectRef ImageEmbed(const Tensor& image, ObjectRef* dst = nullptr, int offset = 0) = 0;
+ 
++  /*!
++   * \brief Pass through pre-computed embeddings (e.g., from external ONNX vision model).
++   * Copies the embedding tensor to the correct device and optionally writes it
++   * into the destination array at the given offset.
++   * \param embedding The pre-computed embedding tensor.
++   * \param dst The destination array of the embedding lookup.
++   * \param offset The token offset where the embeddings will be written.
++   * \return The updated destination embedding array or the embedding tensor.
++   */
++  virtual ObjectRef EmbeddingPassthrough(const Tensor& embedding, ObjectRef* dst = nullptr,
++                                         int offset = 0) = 0;
++
+   /*!
+    * \brief Fuse the embeddings and hidden_states.
+    * \param embeddings The embedding of the input to be prefilled.
+diff --git a/cpp/serve/request.cc b/cpp/serve/request.cc
+index 21296136..9cda8598 100644
+--- a/cpp/serve/request.cc
++++ b/cpp/serve/request.cc
+@@ -30,6 +30,8 @@ Request::Request(String id, Array<Data> inputs, GenerationConfig generation_cfg)
+       prompt_tokens += token_data->token_ids.size();
+     } else if (const auto* image_data = input.as<ImageDataNode>()) {
+       prompt_tokens += image_data->GetLength();
++    } else if (const auto* embed_data = input.as<PrecomputedEmbeddingDataNode>()) {
++      prompt_tokens += embed_data->GetLength();
+     } else {
+       prompt_tokens = -1;
+       break;

@@ -1,0 +1,24 @@
+.cache/
+.modelscope_*/
+__pycache__/
+.ipynb_checkpoints/
+.DS_Store
+
+# Build artifacts
+build/
+*.txt
+!requirements*.txt
+
+# Model weights (too large for git)
+artifacts/llm/mlc-q4f16_0/params_shard_*.bin
+artifacts/llm/mlc-q4f16_0/*.safetensors
+artifacts/vision/*.onnx
+artifacts/tmp_qwen3_text/
+artifacts/tmp_qwen3_text_weights/
+Qwen3-2B/*.safetensors
+Qwen3-2B/model.safetensors.index.json
+
+# Compile logs
+compile_log*.txt
+compile_vulkan_log*.txt
+deploy_log*.txt

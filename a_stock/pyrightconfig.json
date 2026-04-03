@@ -1,0 +1,15 @@
+{
+  "include": [
+    "scripts",
+    "tests"
+  ],
+  "executionEnvironments": [
+    {
+      "root": ".",
+      "extraPaths": [
+        "."
+      ]
+    }
+  ],
+  "reportMissingTypeStubs": "none"
+}

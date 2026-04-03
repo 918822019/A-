@@ -1,0 +1,12 @@
+diff --git a/android/MLCChat/app/build.gradle b/android/MLCChat/app/build.gradle
+index e6f83204..6ce1a16c 100644
+--- a/android/MLCChat/app/build.gradle
++++ b/android/MLCChat/app/build.gradle
+@@ -48,6 +48,7 @@ android {
+ 
+ dependencies {
+     implementation project(":mlc4j")
++    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.18.0'
+     implementation 'androidx.core:core-ktx:1.10.1'
+     implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.6.1'
+     implementation 'com.github.jeziellago:compose-markdown:0.5.2'

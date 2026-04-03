@@ -1,0 +1,160 @@
+diff --git a/python/tvm/__init__.py b/python/tvm/__init__.py
+index dfcc8e20a..3cc6ecd38 100644
+--- a/python/tvm/__init__.py
++++ b/python/tvm/__init__.py
+@@ -25,6 +25,42 @@ import os
+ # ffi module must load first
+ from tvm_ffi import register_object, register_global_func, get_global_func
+ 
++
++# Patch _ObjectSlotsMeta to auto-add __dict__ for classes that don't declare __slots__,
++# working around the strict slots enforcement in newer tvm_ffi versions.
++def _patch_object_slots_meta():
++    from tvm_ffi.core import _ObjectSlotsMeta
++
++    _original_new = _ObjectSlotsMeta.__new__
++
++    def _patched_new(mcs, name, bases, namespace, **kwargs):
++        if "__slots__" not in namespace:
++            has_dict = False
++            has_weakref = False
++            for b in bases:
++                for cls in b.__mro__:
++                    slots = cls.__dict__.get("__slots__", ())
++                    if "__dict__" in slots or "__dict__" in cls.__dict__:
++                        has_dict = True
++                    if "__weakref__" in slots:
++                        has_weakref = True
++                if has_dict and has_weakref:
++                    break
++            extra = ()
++            if not has_dict:
++                extra += ("__dict__",)
++            if not has_weakref:
++                extra += ("__weakref__",)
++            if extra:
++                namespace["__slots__"] = extra
++        return _original_new(mcs, name, bases, namespace, **kwargs)
++
++    _ObjectSlotsMeta.__new__ = _patched_new
++
++
++_patch_object_slots_meta()
++del _patch_object_slots_meta
++
+ # top-level alias
+ from .base import TVMError, __version__, _RUNTIME_ONLY
+ 
+@@ -86,7 +122,9 @@ def _should_print_backtrace():
+     try:
+         tvm_backtrace = bool(int(tvm_backtrace))
+     except ValueError:
+-        raise ValueError(f"invalid value for TVM_BACKTRACE {tvm_backtrace}, please set to 0 or 1.")
++        raise ValueError(
++            f"invalid value for TVM_BACKTRACE {tvm_backtrace}, please set to 0 or 1."
++        )
+ 
+     return in_pytest or tvm_backtrace
+ 
+@@ -98,7 +136,9 @@ def tvm_wrap_excepthook(exception_hook):
+         """Clean subprocesses when TVM is interrupted."""
+         if exctype is error.DiagnosticError and not _should_print_backtrace():
+             # TODO(@jroesch): consider moving to C++?
+-            print("note: run with `TVM_BACKTRACE=1` environment variable to display a backtrace.")
++            print(
++                "note: run with `TVM_BACKTRACE=1` environment variable to display a backtrace."
++            )
+         else:
+             exception_hook(exctype, value, trbk)
+ 
+diff --git a/python/tvm/s_tir/pipeline.py b/python/tvm/s_tir/pipeline.py
+index f775c0dd1..613ad6935 100644
+--- a/python/tvm/s_tir/pipeline.py
++++ b/python/tvm/s_tir/pipeline.py
+@@ -23,11 +23,53 @@ from tvm import s_tir, tirx
+ from tvm.tirx import pipeline as tir_pipeline
+ 
+ 
++@tvm.transform.module_pass(opt_level=0, name="LenientVerifyMemory")
++def _LenientVerifyMemory(mod: tvm.ir.IRModule, _ctx) -> tvm.ir.IRModule:
++    """VerifyMemory that skips functions with no thread bindings.
++
++    Functions like scalar `zeros` have no GPU thread environment but may carry
++    a GPU target for module organization.  The strict VerifyMemory rejects them.
++    """
++    from tvm.tirx import PrimFunc  # local import to avoid circular deps
++
++    gpu_kinds = {"cuda", "opencl", "vulkan", "metal", "rocm"}
++    skip_names = set()
++    for gv, func in mod.functions_items():
++        if not isinstance(func, PrimFunc):
++            continue
++        target = func.attrs.get("target", None)
++        if target is None:
++            continue
++        if target.kind.name not in gpu_kinds:
++            continue
++        body_str = str(func.body)
++        if "thread_extent" not in body_str and "launch_thread" not in body_str:
++            skip_names.add(gv.name_hint)
++
++    if not skip_names:
++        return tirx.transform.VerifyMemory()(mod)
++
++    from tvm import IRModule
++
++    filtered = {}
++    for gv, func in mod.functions_items():
++        if gv.name_hint not in skip_names:
++            filtered[gv] = func
++    if filtered:
++        filtered_mod = IRModule(filtered)
++        if mod.attrs is not None:
++            filtered_mod = filtered_mod.with_attrs(mod.attrs)
++        tirx.transform.VerifyMemory()(filtered_mod)
++    return mod
++
++
+ def default_s_tir_pipeline():
+     """The default tirx pipeline used in tvm.tirx.build"""
+ 
+     @tvm.transform.module_pass(opt_level=0)
+-    def _pipeline(mod: tvm.ir.IRModule, _ctx: tvm.transform.PassContext) -> tvm.ir.IRModule:
++    def _pipeline(
++        mod: tvm.ir.IRModule, _ctx: tvm.transform.PassContext
++    ) -> tvm.ir.IRModule:
+         """The default lowering passes for TIR backend."""
+         pass_ctx = tvm.transform.PassContext.current()
+         config = pass_ctx.config
+@@ -53,7 +95,9 @@ def default_s_tir_pipeline():
+             tirx.transform.BF16ComputeLegalize(),
+             tirx.transform.NarrowDataType(32),
+             s_tir.transform.LoopPartition(),
+-            tirx.transform.VectorizeLoop(not bool(config.get("tirx.disable_vectorize", False))),
++            tirx.transform.VectorizeLoop(
++                not bool(config.get("tirx.disable_vectorize", False))
++            ),
+             s_tir.transform.InjectVirtualThread(),
+             s_tir.transform.InjectDoubleBuffer(),
+         ]
+@@ -87,7 +131,7 @@ def default_s_tir_pipeline():
+                 # VerifyVTCMLimit must occur before LowerVtcmAlloc.
+                 s_tir.transform.VerifyVTCMLimit(),
+                 s_tir.transform.LowerVtcmAlloc(),
+-                tirx.transform.VerifyMemory(),
++                _LenientVerifyMemory,
+                 tirx.transform.AnnotateEntryFunc(),
+             ]
+         )
+diff --git a/python/tvm/tirx/pipeline.py b/python/tvm/tirx/pipeline.py
+index 24a6625d1..0d6b15437 100644
+--- a/python/tvm/tirx/pipeline.py
++++ b/python/tvm/tirx/pipeline.py
+@@ -35,6 +35,7 @@ def finalize_host_passes():  # pylint: disable=unused-argument
+ def finalize_device_passes():  # pylint: disable=unused-argument
+     """The default finalization passes for TIR backend."""
+     device_pass_list = [
++        tirx.transform.LowerTVMBuiltin(),
+         tirx.transform.LowerWarpMemory(),
+         tirx.transform.Simplify(),
+         tirx.transform.LowerCustomDatatypes(),

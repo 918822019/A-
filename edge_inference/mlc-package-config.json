@@ -1,0 +1,15 @@
+{
+  "device": "android",
+  "model_list": [
+    {
+      "model": "/Users/wangzeyu.67/A-/edge_inference/artifacts/llm/mlc-q4f16_0",
+      "model_id": "qwen3-2b-q4f16_0",
+      "estimated_vram_bytes": 2000000000,
+      "bundle_weight": true,
+      "overrides": {
+        "prefill_chunk_size": 128,
+        "context_window_size": 2048
+      }
+    }
+  ]
+}

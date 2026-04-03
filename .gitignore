@@ -1,0 +1,29 @@
+# === Model weights & large binaries ===
+edge_inference/artifacts/llm/*/params_shard_*.bin
+edge_inference/artifacts/vision/*.onnx
+edge_inference/artifacts/tmp_qwen3_text_weights/
+edge_inference/artifacts/tmp_qwen3_text/
+edge_inference/Qwen3-2B/
+
+# === Build outputs ===
+edge_inference/build/
+edge_inference/compile_log*.txt
+edge_inference/deploy_log*.txt
+
+# === Python ===
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.eggs/
+dist/
+*.egg
+
+# === OS ===
+.DS_Store
+Thumbs.db
+
+# === Data files (a_stock) ===
+a_stock/data/
+*.db
+*.sqlite3
