@@ -190,6 +190,7 @@ do_python() {
     "mlc-ai-nightly-cpu==${MLC_AI_NIGHTLY_VER}" \
     "mlc-llm-nightly-cpu==${MLC_LLM_NIGHTLY_VER}" \
     "apache-tvm-ffi==${TVM_FFI_VER}" \
+    "modelscope>=1.20.0" \
     2>&1 | tail -5
 
   # dev 模式安装 mlc-llm 源码 (覆盖 nightly 的 mlc_llm Python 包)

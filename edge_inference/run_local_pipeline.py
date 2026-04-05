@@ -2,7 +2,7 @@
 """Run local Qwen3-VL pipeline end-to-end with idempotent steps.
 
 This script fixes the local workflow into one reproducible entry point:
-0) Download Qwen3-VL-2B from HuggingFace (if missing)
+0) Download Qwen3-VL-2B from ModelScope (if missing)
 1) Export vision/projector ONNX (if missing)
 2) Vision -> projector ONNX smoke test
 3) Repack text-only weights (if missing)
@@ -24,22 +24,24 @@ from typing import Sequence
 import numpy as np
 import onnxruntime as ort
 
-HF_MODEL_ID = "Qwen/Qwen3-VL-2B"
+DEFAULT_MODELSCOPE_MODEL_ID = "Qwen/Qwen3-VL-2B-Instruct"
 
 
-def maybe_download_model(model_dir: Path, python_bin: str) -> None:
-    """Download Qwen3-VL-2B from HuggingFace if not present."""
+def maybe_download_model(model_dir: Path, python_bin: str, model_id: str) -> None:
+    """Download Qwen3-VL-2B from ModelScope if not present."""
     if model_dir.exists() and any(model_dir.glob("*.safetensors")):
         print(f"[SKIP] Model already exists: {model_dir}")
         return
-    print(f"[INFO] Downloading {HF_MODEL_ID} to {model_dir} ...")
+    print(f"[INFO] Downloading {model_id} from ModelScope to {model_dir} ...")
     model_dir.mkdir(parents=True, exist_ok=True)
     run(
         [
             python_bin,
             "-c",
-            f"from huggingface_hub import snapshot_download; "
-            f"snapshot_download('{HF_MODEL_ID}', local_dir='{model_dir}')",
+            (
+                "from modelscope import snapshot_download; "
+                f"snapshot_download('{model_id}', local_dir='{model_dir}')"
+            ),
         ]
     )
 
@@ -319,6 +321,12 @@ def main() -> None:
         "--model-dir", type=Path, default=Path(__file__).resolve().parent / "Qwen3-2B"
     )
     parser.add_argument(
+        "--model-id",
+        type=str,
+        default=os.environ.get("MODELSCOPE_MODEL_ID", DEFAULT_MODELSCOPE_MODEL_ID),
+        help="ModelScope model id used when downloading missing model files.",
+    )
+    parser.add_argument(
         "--artifacts-dir",
         type=Path,
         default=Path(__file__).resolve().parent / "artifacts",
@@ -390,7 +398,7 @@ def main() -> None:
         resolved_device = "cpu"
     out_lib = llm_dir / f"libqwen3_{args.quantization}_{resolved_device}_fast.dylib"
 
-    maybe_download_model(model_dir, args.python_bin)
+    maybe_download_model(model_dir, args.python_bin, args.model_id)
 
     if not model_dir.exists():
         raise FileNotFoundError(f"Model dir not found: {model_dir}")

@@ -23,7 +23,7 @@ edge_inference/
 │   ├── llm/mlc-q4f16_0/       #    量化后的 text 权重 + config
 │   └── vision/                #    vision_tower.onnx + projector_resampler.onnx
 │
-├── Qwen3-2B/                   # 原始 HF 模型 (需手动下载)
+├── Qwen3-2B/                   # 原始模型目录 (缺失时自动从 ModelScope 下载)
 ├── run_local_pipeline.sh       # PC 端本地推理测试
 ├── run_local_pipeline.py       # PC 端推理入口
 ├── export_qwen3_vl_vision_projector_fp16.py  # ONNX 导出脚本
@@ -56,7 +56,7 @@ bash install_deps.sh check  # 仅检查已安装状态
 # 1. 完整环境配置 (clone mlc-llm → 应用补丁 → 安装 Python 包 → libtvm 链接)
 bash setup.sh
 
-# 2. 生成模型产物 (ONNX 导出 + 权重量化, 需要 Qwen3-2B/ 原始权重)
+# 2. 生成模型产物 (ONNX 导出 + 权重量化, 缺失模型会自动下载)
 bash run_local_pipeline.sh
 
 # 3. 编译 + 构建 APK + 部署到手机
